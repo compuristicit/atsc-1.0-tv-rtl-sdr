@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ATSC 1.0 TV RTL-SDR</title>
+<script src="hls.min.js"></script>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#0d0f12; --panel:#161a20; --line:#262c35; --text:#e8ebef; --dim:#8b95a3; --acc:#4da3ff; --rec:#ff4d5e; --ok:#3ecf8e; --warn:#f5b84d; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display:flex; align-items:center; gap:12px; padding:10px 18px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0; letter-spacing:.3px; }
+  .pill { font-size:12px; padding:2px 9px; border-radius:20px; background:var(--line); color:var(--dim); }
+  .pill.live { background:#133a27; color:var(--ok); } .pill.rec { background:#3d1419; color:var(--rec); } .pill.tune { background:#3b2e12; color:var(--warn); }
+  main { display:grid; grid-template-columns: 1fr 330px; gap:16px; padding:16px; max-width:1500px; margin:auto; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .screen { position:relative; background:#000; border-radius:10px; overflow:hidden; aspect-ratio:16/9; display:flex; align-items:center; justify-content:center; }
+  .screen video, .screen img { width:100%; height:100%; object-fit:contain; position:absolute; inset:0; }
+  .screen .idle { color:var(--dim); text-align:center; padding:20px; z-index:1; }
+  .screen:fullscreen { border-radius:0; aspect-ratio:auto; width:100vw; height:100vh; }
+  .screen .note { position:absolute; left:0; right:0; top:0; z-index:2; padding:8px 12px; font-size:13px; color:#e8ebef; background:rgba(0,0,0,.6); text-align:center; }
+  /* control bar on the picture: shows while the mouse moves over it, hides 2.5 s after (not while the mouse is on it) */
+  .ctl { position:absolute; left:0; right:0; bottom:0; z-index:3; display:flex; align-items:center; gap:6px; padding:28px 12px 10px;
+         background:linear-gradient(to top, rgba(0,0,0,.78), rgba(0,0,0,0)); opacity:0; transition:opacity .25s; pointer-events:none; }
+  .screen.show .ctl { opacity:1; pointer-events:auto; }
+  .screen.nocursor, .screen.nocursor * { cursor:none; }
+  .ctl .ic { background:transparent; border:0; padding:6px; border-radius:6px; color:#fff; display:flex; align-items:center; cursor:pointer; }
+  .ctl .ic:hover, .ctl .ic:focus-visible { background:rgba(255,255,255,.16); outline:none; }
+  .ctl .ic svg { width:22px; height:22px; fill:currentColor; }
+  .ctl .ic.cc { font-size:12px; font-weight:700; letter-spacing:.5px; border:1.5px solid rgba(255,255,255,.75); padding:2px 5px; margin:0 4px; line-height:1.2; opacity:.75; }
+  .ctl .ic.cc.on { background:#fff; color:#000; opacity:1; }
+  .ctl .tag { font-size:11px; font-weight:700; letter-spacing:.6px; color:#fff; background:var(--rec); border-radius:4px; padding:1px 6px; }
+  .ctl .res { color:#aeb6c2; font-size:12px; white-space:nowrap; margin-left:8px; font-variant-numeric:tabular-nums; }
+  .ctl .now { color:#e8ebef; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+  .ctl .grow { flex:1; }
+  .ctl input[type=range] { width:96px; accent-color:#fff; background:transparent; border:0; }
+  .nw { margin-top:10px; } .nw summary { font-size:12px; text-transform:none; letter-spacing:0; font-weight:500; }
+  .nw .prog { color:var(--dim); } .nw .prog .nm { font-size:12px; }
+  .weak { font-size:11px; color:var(--warn); }
+  input[type=range] { padding:0; width:110px; accent-color:var(--acc); }
+  .bar { display:flex; gap:8px; align-items:center; margin-top:12px; flex-wrap:wrap; }
+  button, select, input { font:inherit; color:var(--text); background:var(--panel); border:1px solid var(--line); border-radius:7px; padding:7px 12px; }
+  button { cursor:pointer; } button:hover { border-color:#3a4452; } button.primary { background:var(--acc); border-color:var(--acc); color:#05121f; font-weight:600; }
+  button.rec { color:var(--rec); } button:disabled { opacity:.45; cursor:default; }
+  .side { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px; align-self:start; }
+  .side h2, section h2 { font-size:13px; text-transform:uppercase; letter-spacing:.8px; color:var(--dim); margin:4px 0 10px; font-weight:600; }
+  .rf { margin-bottom:10px; } .rf .hd { color:var(--dim); font-size:12px; margin:6px 2px; display:flex; justify-content:space-between; }
+  .prog { display:flex; gap:10px; align-items:baseline; padding:7px 9px; border-radius:7px; cursor:pointer; }
+  .prog:hover { background:#1e242c; } .prog.sel { background:#16304d; }
+  .prog .num { font-weight:700; min-width:44px; } .prog .nm { flex:1; } .prog .ty { color:var(--dim); font-size:11px; }
+  .delay { border-top:1px solid var(--line); margin-top:10px; padding-top:10px; color:var(--dim); font-size:12.5px; }
+  .delay b { color:var(--text); }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-top:16px; }
+  table { width:100%; border-collapse:collapse; } td { padding:6px 4px; border-top:1px solid var(--line); vertical-align:middle; }
+  .muted { color:var(--dim); } .small { font-size:12px; }
+  details summary { cursor:pointer; color:var(--dim); text-transform:uppercase; font-size:13px; letter-spacing:.8px; font-weight:600; }
+  .grid2 { display:grid; grid-template-columns: 220px 1fr; gap:8px 14px; align-items:center; margin:12px 0; }
+  pre.log { background:#0a0c0f; border:1px solid var(--line); border-radius:7px; padding:8px; max-height:220px; overflow:auto; font-size:11.5px; color:#b9c2cd; white-space:pre-wrap; }
+  .banner { background:#2b2412; border:1px solid #5b4a1d; color:#f1d9a1; padding:9px 12px; border-radius:8px; margin-bottom:12px; font-size:13px; }
+  .overlay { position:fixed; inset:0; background:rgba(5,7,9,.86); display:none; align-items:center; justify-content:center; z-index:9; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:22px 24px; width:min(620px, 92vw); }
+  .card h2 { margin:0 0 6px; font-size:19px; } .prog-bar { height:8px; background:#0a0c0f; border-radius:4px; overflow:hidden; margin:12px 0 6px; }
+  .prog-bar div { height:100%; background:var(--acc); width:0; transition:width .4s; }
+  .hwbox { background:#0f1318; border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin:12px 0; font-size:13px; }
+  .good { color:var(--ok); } .bad { color:var(--warn); }
+</style>
+</head>
+<body>
+<header>
+  <h1>ATSC 1.0 TV RTL-SDR</h1><span id="mode" class="pill">idle</span>
+  <span class="muted small" id="phase"></span>
+</header>
+<main>
+  <div>
+    <div id="hwbanner" class="banner" style="display:none"></div>
+    <div class="screen" id="screen">
+      <div class="idle" id="idle">Pick a channel on the right to start watching.</div>
+      <img id="still" alt="" style="display:none">
+      <video id="vid" playsinline autoplay></video>
+      <div class="note" id="note" style="display:none"></div>
+      <div class="ctl" id="ctl">
+        <button class="ic" id="btnStop" onclick="stopNow()" title="Stop" aria-label="Stop"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg></button>
+        <span class="tag" id="liveTag">LIVE</span><span class="now" id="nowName"></span><span class="res" id="resTag" title="Size of the picture being shown"></span>
+        <span class="grow"></span>
+        <button class="ic cc" id="btnCC" onclick="toggleCC()" title="Closed captions (C)" aria-label="Closed captions" aria-pressed="false">CC</button>
+        <button class="ic" id="btnMute" onclick="toggleMute()" title="Sound on/off (M)" aria-label="Sound on/off"></button>
+        <input type="range" id="vol" min="0" max="1" step="0.05" value="1" title="Volume (arrow keys)" aria-label="Volume" oninput="setVol(this.value)">
+        <button class="ic" id="btnPip" onclick="popOut()" title="Pop out: a small window that stays on top" aria-label="Pop out"><svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zm2 2v10h14V7zm7 5h6v4h-6z"/></svg></button>
+        <button class="ic" id="btnFull" onclick="toggleFull()" title="Full screen (F, or double-click the picture)" aria-label="Full screen"></button>
+      </div>
+    </div>
+    <div class="bar">
+      <select id="recLen"><option value="30">30 s</option><option value="60">1 min</option><option value="300">5 min</option><option value="1800">30 min</option><option value="0">until I stop it</option></select>
+      <button class="rec" id="btnRec" onclick="toggleRec()">&#9679; Record</button>
+      <span class="muted small" id="recInfo"></span>
+    </div>
+
+    <section>
+      <h2>Recordings</h2>
+      <div class="muted small" style="margin-bottom:6px">Recording keeps the raw signal (about 0.4 GB a minute). Decoding afterwards uses a
+        wider search than live and makes one .ts with every channel (plays in VLC) plus one MP4 per channel.</div>
+      <table id="recs"></table>
+    </section>
+
+    <section>
+      <details id="adv">
+        <summary>Advanced settings</summary>
+        <div class="grid2">
+          <label>Search paths, live</label><select id="s_tl"><option>64</option><option>128</option><option>256</option></select>
+          <label>Search paths, recordings</label><select id="s_tr"><option>128</option><option>256</option><option>512</option><option>1024</option></select>
+          <label>Fields decoded together (GPU)</label><select id="s_b"><option>32</option><option>64</option><option>96</option><option>128</option></select>
+          <label>Picture</label><select id="s_pic"><option value="full">As the station sends it: its own size and rate (processor encodes)</option><option value="full30">Its own size, interlaced stations at 30 pictures/s (half the work)</option><option value="full_gpu">Own size and rate, graphics card encodes (can make the dongle lose samples)</option><option value="light">Lighter: 720 lines at most</option></select>
+          <label title="The highest signal level the dongle takes cleanly. Above it the picture breaks up although the signal number looks fine; the app then turns the tuner's IF gain down one step. Lower it if a strong channel breaks up, raise it if a weak one needs more.">Level ceiling</label><input id="s_lvl" type="number" min="10" max="40" step="0.5" style="width:90px" title="Default: 20 x the digital gain (32 at x1.6). The live status line shows the level.">
+          <label title="Gain inside the dongle's chip, before its samples are rounded to 8 bits. x1.6 is the most its filter takes and gave 1.2-1.6 dB more signal on every channel in the range test. Takes effect when a channel is opened; the level ceiling moves with it.">Digital gain</label><select id="s_fir"><option value="1.6">x1.6 (best signal)</option><option value="1.3">x1.3</option><option value="1">x1.0 (the chip's own gain)</option></select>
+          <label>Decoder</label><select id="s_dec"><option value="auto">automatic (GPU if it passes its self-test)</option><option value="gpu">GPU</option><option value="cpu">CPU (slow)</option></select>
+          <span></span><div><button onclick="saveSettings()">Save</button> <span id="saved" class="muted small"></span></div>
+        </div>
+        <h2>How far behind live</h2>
+        <div id="advDelay" class="small"></div>
+        <h2 style="margin-top:14px">This computer</h2>
+        <div id="hwrep" class="small"></div>
+        <div class="bar"><button onclick="post('/api/hwcheck')">Check hardware again</button>
+          <button onclick="showTune(true)">Re-tune</button></div>
+        <h2 style="margin-top:14px">Watch a capture file instead of the antenna</h2>
+        <div class="bar"><input id="replayPath" placeholder="full path to a .cu8 capture" style="flex:1; min-width:260px">
+          <input id="replayRf" type="number" value="34" style="width:80px" title="RF channel it was captured on">
+          <button onclick="startReplay()">Play</button></div>
+        <h2 style="margin-top:14px">Log</h2>
+        <pre class="log" id="log"></pre>
+      </details>
+    </section>
+  </div>
+
+  <aside class="side">
+    <h2>Channels</h2>
+    <div id="chans" class="muted">Not tuned yet.</div>
+    <div class="delay" id="delay"></div>
+  </aside>
+</main>
+
+<div class="overlay" id="tuneOv">
+  <div class="card">
+    <h2 id="tuneTitle">Welcome - let's tune your receiver</h2>
+    <div class="muted">Tuning runs once. It finds the ATSC 1.0 channels your antenna gets, measures each one (signal quality,
+      echoes, the best tuner setting) and reads the channel names, so later starts skip all of that. Channels it finds but
+      cannot show are listed with the reason (only ATSC 1.0 channels can be shown). Keep the dongle plugged in.</div>
+    <div class="hwbox" id="hwFirst">Checking this computer...</div>
+    <div id="tuneBtns" class="bar">
+      <button class="primary" onclick="startTune('full')">Tune (scan all channels, a few minutes)</button>
+      <span class="muted">or only RF</span><input id="quickRf" type="number" value="34" style="width:70px">
+      <button onclick="startTune('quick')">Tune just this one</button>
+      <button id="tuneClose" onclick="showTune(false)" style="display:none">Close</button>
+    </div>
+    <div id="tuneProg" style="display:none">
+      <div class="prog-bar"><div id="tuneBar"></div></div>
+      <div id="tuneStep" class="small muted"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+let S = null, playing = null, sel = null, forcedTune = false, firstHw = false;
+const $ = id => document.getElementById(id);
+async function post(u, b) { const r = await fetch(u, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(b||{})}); const j = await r.json(); if (String(j.result).startsWith('error')) alert(j.result); refresh(); return j; }
+function fmtS(s) { if (s == null) return '?'; s = Math.round(s); return s < 90 ? s + ' s' : Math.floor(s/60) + ' min ' + (s%60) + ' s'; }
+function showTune(on) { forcedTune = on; $('tuneOv').style.display = on ? 'flex' : 'none'; if (on) { $('tuneClose').style.display = S && S.settings.tuned ? '' : 'none'; } }
+function startTune(mode) { post('/api/tune', {mode, rf:[parseInt($('quickRf').value)]}); }
+function pick(rf, program) { sel = {rf, program}; post('/api/live/start', {rf, program}); }
+function startReplay() { const p = $('replayPath').value.trim(); if (!p) return; sel = {rf: parseInt($('replayRf').value), program: null};
+  post('/api/live/start', {rf: sel.rf, program: null, replay: p}); }
+function toggleRec() { if (S && S.recording) post('/api/record/stop'); else { const rf = (sel && sel.rf) || (S && S.settings.last_rf); if (!rf) { alert('Pick a channel first'); return; } post('/api/record/start', {rf, seconds: parseFloat($('recLen').value)}); } }
+const ICON = {
+  snd: '<svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM16 8.5a5 5 0 0 1 0 7l-1.4-1.4a3 3 0 0 0 0-4.2zM18.4 6a8.5 8.5 0 0 1 0 12L17 16.6a6.5 6.5 0 0 0 0-9.2z"/></svg>',
+  mute: '<svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM15.6 9 17 7.6l2.5 2.5L22 7.6 23.4 9l-2.5 2.5 2.5 2.5-1.4 1.4-2.5-2.5-2.5 2.5-1.4-1.4 2.5-2.5z"/></svg>',
+  full: '<svg viewBox="0 0 24 24"><path d="M3 3h7v2H5v5H3zm11 0h7v7h-2V5h-5zM3 14h2v5h5v2H3zm16 0h2v7h-7v-2h5z"/></svg>',
+  exit: '<svg viewBox="0 0 24 24"><path d="M8 3h2v7H3V8h5zm6 0h2v5h5v2h-7zM3 14h7v7H8v-5H3zm11 0h7v2h-5v5h-2z"/></svg>' };
+function muteIcon() { const v = $('vid'), m = v.muted || v.volume === 0; $('btnMute').innerHTML = m ? ICON.mute : ICON.snd; $('btnMute').title = (m ? 'Sound on' : 'Sound off') + ' (M)'; }
+function fullIcon() { const f = !!(document.fullscreenElement || document.webkitFullscreenElement); $('btnFull').innerHTML = f ? ICON.exit : ICON.full;
+  $('btnFull').title = (f ? 'Exit full screen' : 'Full screen') + ' (F, or double-click the picture)'; }
+let ccOn = false; try { ccOn = localStorage.getItem('cc') === '1'; } catch (e) {}
+function ccTracks() { const tt = $('vid').textTracks, o = []; for (let i = 0; i < tt.length; i++) if (tt[i].kind === 'captions' || tt[i].kind === 'subtitles') o.push(tt[i]); return o; }
+function ccPick() {             // which captions track the CC button shows
+  // A recording: its own caption file. Live: the main captions (CC1 - the player library marks that track). The
+  // tracks stay on the page in the order they were first made, and a station that sends a second caption service
+  // (CC2-CC4) before any CC1 text puts that one first: showing the first track would then show an empty one on every
+  // channel ("none received") until the page was reloaded.
+  // If the main one has no text but another has, that other one is shown.
+  const rec = $('recCC') ? $('recCC').track : null; if (rec) return rec;
+  const all = ccTracks(), n = t => { try { return t.cues ? t.cues.length : 0; } catch (e) { return 0; } };
+  const main = all.find(t => t.textTrack1) || all.find(t => t.label === 'English') || null;
+  if (main && n(main)) return main;
+  const other = all.filter(t => n(t)).sort((x, y) => n(y) - n(x))[0];
+  return other || main || all[0] || null;
+}
+function ccSummary() { return ccTracks().map(t => (t.label || '?') + (t.textTrack1 ? ' (CC1)' : '') + ': ' + (t.cues ? t.cues.length : 0) + ' texts, ' + t.mode).join('; ') || 'no caption tracks'; }
+function applyCC() {            // show the picked captions track when captions are on; the others stay hidden
+  const all = ccTracks(), mine = ccPick(), rec = !!$('recCC'); let cues = 0;
+  for (const t of all) { const want = (ccOn && t === mine) ? 'showing' : (rec && t !== mine ? 'disabled' : 'hidden'); if (t.mode !== want) t.mode = want; }
+  try { cues = mine && mine.cues ? mine.cues.length : 0; } catch (e) {}
+  const b = $('btnCC'); b.classList.toggle('on', ccOn); b.setAttribute('aria-pressed', ccOn ? 'true' : 'false');
+  b.title = 'Closed captions ' + (ccOn ? 'on' : 'off') + ' (C)' + (ccOn && playing === 'live' && !cues ? ' - none received in this program yet' : '');
+  return {tracks: all.length, cues}; }
+function toggleCC() { ccOn = !ccOn; try { localStorage.setItem('cc', ccOn ? '1' : '0'); } catch (e) {} applyCC(); poke(); }
+function toggleMute() { const v = $('vid'); v.muted = !v.muted; if (!v.muted && v.volume === 0) { v.volume = 0.5; $('vol').value = 0.5; } muteIcon(); poke(); }
+$('vid').muted = true;
+function setVol(x) { const v = $('vid'); v.volume = Math.max(0, Math.min(1, parseFloat(x))); $('vol').value = v.volume; if (v.volume > 0 && v.muted) v.muted = false;
+  muteIcon(); try { localStorage.setItem('vol', v.volume); } catch (e) {} }
+try { const x = parseFloat(localStorage.getItem('vol')); if (x >= 0 && x <= 1) { $('vid').volume = x; $('vol').value = x; } } catch (e) {}
+function toggleFull() { const el = $('screen');
+  if (document.fullscreenElement || document.webkitFullscreenElement) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+  else { const f = el.requestFullscreen || el.webkitRequestFullscreen; if (f) { const r = f.call(el); if (r && r.catch) r.catch(() => {}); } } }
+function popOut() { const v = $('vid');
+  try { if (document.pictureInPictureElement) document.exitPictureInPicture(); else if (v.requestPictureInPicture) v.requestPictureInPicture().catch(() => {}); } catch (e) {} }
+if (!document.pictureInPictureEnabled) $('btnPip').style.display = 'none';
+muteIcon(); fullIcon(); applyCC();
+$('screen').addEventListener('dblclick', e => { if (!e.target.closest('.ctl')) toggleFull(); });
+document.addEventListener('fullscreenchange', () => { fullIcon(); poke(); });
+document.addEventListener('webkitfullscreenchange', () => { fullIcon(); poke(); });
+// the control bar: shown while the mouse moves over the picture (or a key is used), hidden 2.5 s later - never while the
+// mouse is on the bar itself or nothing is playing; in full screen the mouse pointer hides with it
+let ctlTimer = null, overCtl = false;
+function ctlWanted() { return playing === 'live' || (playing && !$('vid').controls); }
+function poke() { const sc = $('screen'); if (!ctlWanted()) { sc.classList.remove('show', 'nocursor'); return; }
+  sc.classList.add('show'); sc.classList.remove('nocursor'); clearTimeout(ctlTimer);
+  ctlTimer = setTimeout(() => { if (overCtl) { poke(); return; } sc.classList.remove('show'); if (document.fullscreenElement) sc.classList.add('nocursor'); }, 2500); }
+$('screen').addEventListener('mousemove', poke); $('screen').addEventListener('touchstart', poke, {passive: true});
+$('screen').addEventListener('mouseleave', () => { if (!overCtl) { clearTimeout(ctlTimer); $('screen').classList.remove('show'); } });
+$('ctl').addEventListener('mouseenter', () => { overCtl = true; }); $('ctl').addEventListener('mouseleave', () => { overCtl = false; poke(); });
+$('ctl').addEventListener('focusin', poke);
+document.addEventListener('keydown', e => { const t = (document.activeElement || {}).tagName; if (t === 'INPUT' && document.activeElement.type !== 'range' || t === 'SELECT' || t === 'TEXTAREA' || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (e.key === 'f' || e.key === 'F') toggleFull(); else if (e.key === 'm' || e.key === 'M') toggleMute(); else if (e.key === 'c' || e.key === 'C') toggleCC();
+  else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && playing) { e.preventDefault(); setVol($('vid').volume + (e.key === 'ArrowUp' ? 0.05 : -0.05)); poke(); } });
+function saveSettings() { post('/api/settings', {track_live: $('s_tl').value, track_rec: $('s_tr').value, batch: $('s_b').value, picture: $('s_pic').value, level_ceiling: $('s_lvl').value, fir_scale: $('s_fir').value,
+  decoder: $('s_dec').value}).then(() => { $('saved').textContent = 'saved'; }); }
+function decodeRec(name) { post('/api/recording/decode', {name}); }
+function delRec(name) { if (confirm('Delete ' + name + '?')) post('/api/recording/delete', {name}); }
+const PAGE_VERSION = '__APP_VERSION__';       // filled in by the app; a tab left open from an older version reloads itself
+let hls = null, hlsSid = null, stuckFor = 0, retryAt = 0, fresh = 0, lastTell = 0, lastKick = 0, lastRep = 0, wasPlaying = null, noPic = 0, lastT = 0, lastState = 0;
+function tell(msg, force) { const t = Date.now(); if (!force && t - lastTell < 3000) return; lastTell = t;      // into the app's log (helps to find problems)
+  try { fetch('/api/clientlog', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({msg: 'v' + PAGE_VERSION + ' ' + msg})}).catch(()=>{}); } catch (e) {} }
+function vstate() { const v = $('vid'); let b = ''; try { for (let i = 0; i < v.buffered.length; i++) b += v.buffered.start(i).toFixed(1) + '-' + v.buffered.end(i).toFixed(1) + ' '; } catch (e) {}
+  return 'at ' + v.currentTime.toFixed(1) + ' s, ready ' + v.readyState + (v.paused ? ', paused' : '') + ', loaded ' + (b || 'nothing') + ', picture ' + v.videoWidth + 'x' + v.videoHeight +
+    (v.style.display === 'none' ? ', hidden' : '') + (() => { try { const q = v.getVideoPlaybackQuality(); return ', ' + q.droppedVideoFrames + ' of ' + q.totalVideoFrames + ' pictures dropped by the browser' + (window._fr ? ', showing ' + window._fr.toFixed(1) + ' a second' : ''); } catch (e) { return ''; } })() + (hls ? ', player library' : hlsSid !== null ? ", browser's own player" : ', no player'); }
+let nativeMode = false;   // true: the browser's own player instead of the player library (the page switches when one of them shows nothing)
+function stopHls() { if (hls) { hls.destroy(); hls = null; } else if (hlsSid !== null) { const v = $('vid'); try { v.removeAttribute('src'); v.load(); } catch (e) {} } hlsSid = null; }
+let stoppedSid = null;   // the live session the Stop button ended: its last buffered seconds are not played, and it is not restarted
+function stopNow() {
+  try { stoppedSid = (S && S.live) ? S.live.sid : null; } catch (e) {}
+  post('/api/live/stop'); stopHls();
+  const v = $('vid'); try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) {}
+  dropRecCC(); v.style.display = 'none'; playing = null; poke();
+}
+function dropRecCC() { const t = $('recCC'); if (t) t.remove(); }
+function playUrl(u, cc) { stopHls(); dropRecCC(); const v = $('vid'); v.playbackRate = 1; try { v.preservesPitch = true; } catch (e) {} v.controls = true; v.src = u; v.style.display = '';
+  if (cc) { const t = document.createElement('track'); t.id = 'recCC'; t.kind = 'captions'; t.srclang = 'en'; t.label = 'Closed captions'; t.src = cc; v.appendChild(t);
+    t.addEventListener('load', applyCC); t.track.mode = ccOn ? 'showing' : 'hidden'; }       // (the CC button of the player's own controls, or key C)
+  v.play().catch(()=>{}); $('idle').style.display = 'none'; playing = u; poke(); }
+// Captions on time. The player library hands a caption to the browser only when that caption has ENDED (it learns the
+// end time then) - with live TV playing 3 s behind the newest video, a caption that stays up 5 s reached the screen 2 s
+// late. Here, after every 1 s piece of video, the text that is on the screen at that moment is handed over as it stands
+// (and continued in the next piece), so a caption is with the browser before its moment comes.
+function ccPrompt() {
+  try {
+    const tc = hls && (hls.coreComponents || []).find(c => c && c.cea608Parser1);
+    if (!tc || window.NO_CCFIX) return;                 // (NO_CCFIX: for comparing with the old behaviour in tests)
+    for (const p of [tc.cea608Parser1, tc.cea608Parser2]) {
+      const t = p && p.logger ? p.logger.time : null; if (t == null || !p.channels) continue;
+      for (const ch of p.channels) {
+        if (!ch || !ch.outputFilter || ch.cueStartTime == null || !ch.displayedMemory || ch.displayedMemory.isEmpty() || !(t > ch.cueStartTime + 0.05)) continue;
+        ch.cueSplitAtTime(t); if (ch.outputFilter.dispatchCue) ch.outputFilter.dispatchCue();
+      }
+    }
+  } catch (e) {}
+}
+let toldLib = false;
+function playLive(sid) {
+  if (!window.Hls && !toldLib) { toldLib = true; tell("the player library did not load, using the browser's own player", true); }
+  if (sid === stoppedSid || hlsSid === sid) return; stopHls(); dropRecCC(); window._fr = 0; window._fq = null; hlsSid = sid; playing = 'live'; const v = $('vid'); v.controls = false; v.style.display = ''; $('idle').style.display = 'none'; poke();
+  try { v.preservesPitch = false; v.playbackRate = 1; } catch (e) {}      // (no time-stretching of the sound: it sounds like reverb)
+  const url = '/live/live.m3u8?sid=' + sid;
+  if (window.Hls && Hls.isSupported() && !nativeMode) {
+    hls = new Hls({liveSyncDurationCount: 5, liveMaxLatencyDurationCount: 12, lowLatencyMode: false, maxBufferLength: 12, backBufferLength: 8, enableWorker: true});
+    hls.loadSource(url); hls.attachMedia(v); hls.on(Hls.Events.MANIFEST_PARSED, () => v.play().catch(()=>{}));
+    hls.on(Hls.Events.FRAG_PARSED, ccPrompt);
+    // Any fatal player error: throw the player away; render() starts a fresh one at the live edge a moment later.
+    // (Repairing it in place can leave it stuck on a black picture.)
+    hls.on(Hls.Events.ERROR, (e, d) => { if (!d.fatal) return; tell('player error ' + d.details + ', starting a fresh player'); stopHls(); retryAt = Date.now() + 1200; });
+  } else if (v.canPlayType('application/vnd.apple.mpegurl')) { v.src = url; v.play().catch(()=>{}); }
+}
+
+function render() {
+  const st = S, lv = st.live || {};
+  if (st.version && PAGE_VERSION.indexOf('APP_VERSION') < 0 && st.version !== PAGE_VERSION) {      // the app was updated: get its page
+    let again = false; try { again = sessionStorage.getItem('reloaded') === st.version; sessionStorage.setItem('reloaded', st.version); } catch (e) {}
+    if (!again) { location.reload(); return; }
+  }
+  const m = $('mode'); m.className = 'pill' + (st.recording ? ' rec' : st.mode === 'live' ? ' live' : st.mode === 'tuning' ? ' tune' : '');
+  m.textContent = st.recording ? 'recording' : st.mode; $('phase').textContent = st.mode === 'live' ? (lv.phase || '') : '';
+  // tuning overlay
+  const T = st.tune || {};
+  if (!st.settings.tuned || T.running || forcedTune) { $('tuneOv').style.display = 'flex'; } else $('tuneOv').style.display = 'none';
+  $('tuneProg').style.display = T.running || (T.step && T.step !== '') ? '' : 'none';
+  $('tuneBar').style.width = (T.progress || 0) + '%'; $('tuneStep').textContent = T.step || '';
+  $('tuneBtns').style.display = T.running ? 'none' : '';
+  if (T.step === 'done' && !T.running) { $('tuneTitle').textContent = 'Tuning done'; forcedTune = false; }
+  const hwr = st.settings.hardware;
+  if (hwr) {
+    const g = hwr.gpu || {}; const v = hwr.verdict_after_tune || hwr.verdict;
+    const txt = (g.ok ? `<b>${g.name}</b> (${g.vram_gb} GB, ${g.sms} multiprocessors)` : `<span class="bad">No usable NVIDIA GPU</span>`) +
+      ` &middot; ${hwr.cores} CPU threads &middot; ${hwr.ram_gb} GB RAM &middot; ${hwr.disk_free_gb} GB free<br>` +
+      (v === 'live' ? '<span class="good">Good for near-live watching.</span> Recording is always available too.'
+                    : '<span class="bad">Recommendation: record, then decode.</span> Near-live would lag too far behind on this computer (you can still try it).') +
+      (hwr.notes && hwr.notes.length ? '<br><span class="muted">' + hwr.notes.join('<br>') + '</span>' : '');
+    $('hwFirst').innerHTML = txt;
+    $('hwrep').innerHTML = txt + (hwr.decoder ? `<br>Decoder: ${hwr.decoder.kind} (${hwr.decoder.name})` : '');
+    $('hwbanner').style.display = v === 'record' ? '' : 'none';
+    $('hwbanner').innerHTML = 'This computer is better suited to <b>recording</b> than near-live watching: press Record, then Decode the recording below.';
+  }
+  // channels
+  const ch = st.channels || [], nw = st.not_watchable || [];
+  if (ch.length || nw.length) {
+    const openNw = document.querySelector('#chans details.nw[open]') !== null;
+    $('chans').innerHTML = ch.map(c => `<div class="rf"><div class="hd"><span>RF ${c.rf}${c.weak ? ' <span class="weak">weak</span>' : ''}</span><span>${c.sync_db != null ? c.sync_db + ' dB' : ''}${c.valid_pct != null ? ' &middot; ' + c.valid_pct + '% ok' : ''}</span></div>` +
+      (c.programs.length ? c.programs.map(p => `<div class="prog ${sel && sel.rf === c.rf && sel.program === p.program ? 'sel' : ''}" onclick="pick(${c.rf}, ${p.program})">
+        <span class="num">${p.num || ''}</span><span class="nm">${p.name || 'program ' + p.program}</span><span class="ty">${p.res || p.video || ''}</span></div>`).join('')
+        : `<div class="prog ${sel && sel.rf === c.rf ? 'sel' : ''}" onclick="pick(${c.rf}, null)"><span class="nm">RF ${c.rf} (names after the first picture)</span></div>`) + '</div>').join('') +
+      (nw.length ? `<details class="nw"${openNw ? ' open' : ''}><summary>${nw.length} more found, not watchable here</summary>` +
+        nw.map(c => `<div class="prog" onclick="pick(${c.rf}, null)" title="Try it anyway"><span class="num">RF ${c.rf}</span><span class="nm">${c.why}</span></div>`).join('') + '</details>' : '');
+  }
+  // delay estimate: here and in Advanced, never on the picture
+  const d = lv.running && lv.delay != null ? lv.delay : st.settings.delay_est;
+  const dec = st.decoder ? `${st.decoder.kind === 'gpu' ? 'GPU' : 'CPU'} decoder (${st.decoder.name})` : '';
+  const dtxt = (d != null ? `About <b>${fmtS(d)}</b> behind live before the player (the player adds about 3 s)` : 'Delay estimate appears after tuning.') +
+     (lv.running && lv.fields ? `<br>${lv.fields} fields decoded &middot; ${lv.ok_pct}% of packets OK &middot; ${lv.speed} fields/s (41.3 needed)` +
+        (lv.queue ? ` &middot; ${lv.queue} waiting` : '') + (lv.sync_db ? ` &middot; signal ${lv.sync_db} dB` : '') : '');
+  $('delay').innerHTML = dtxt;
+  const hw2 = st.settings.hardware || {};
+  $('advDelay').innerHTML = dtxt + (hw2.realtime_x ? `<br>Measured decoder speed: ${hw2.realtime_x}x real time` : '') + (dec ? '<br>' + dec : '') +
+     '<br><span class="muted">= front end on the CPU + decoder + Reed-Solomon, then ffmpeg makes 1 s video pieces for the page. ' +
+     'Fewer search paths are faster but lose more at weak moments; more fields together use the GPU better but add delay.</span>';
+  // live picture
+  const v = $('vid');
+  if (lv.running) { const c_ = ch.find(c => c.rf === lv.rf), p_ = c_ && c_.programs.find(p => p.program === lv.program);
+    $('nowName').textContent = p_ ? `${p_.num || ''} ${p_.name || ''}`.trim() : `RF ${lv.rf}`; $('liveTag').style.display = ''; }
+  else { $('nowName').textContent = ''; $('liveTag').style.display = 'none'; }
+  if (lv.running && lv.hls && lv.sid !== stoppedSid && Date.now() >= retryAt) playLive(lv.sid);
+  if (lv.running && !lv.hls) { if (playing === 'live') { stopHls(); playing = null; v.removeAttribute('src'); v.style.display = 'none'; }
+    $('idle').style.display = ''; $('idle').textContent = (lv.phase || 'starting') + (lv.fields ? ` - ${lv.fields} fields decoded, waiting for the video to start` : ''); }
+  if (!lv.running && playing === 'live') { stopHls(); playing = null; v.style.display = 'none'; }
+  if (!lv.running && !playing) { $('idle').style.display = ''; $('idle').textContent = 'Pick a channel on the right to start watching.'; }
+  if (!ctlWanted()) $('screen').classList.remove('show', 'nocursor');
+  // a black picture gets an explanation
+  let msg = '';
+  if (lv.running && playing === 'live') {
+    stuckFor = (v.readyState < 3 || v.paused) ? stuckFor + 1 : 0;
+    applyCC();
+    { const v_ = $('vid'); let fps_ = '';                   // size and pictures a second really being shown
+      try { const q_ = v_.getVideoPlaybackQuality(), n_ = performance.now();
+        if (window._fq && n_ - window._fq.t > 2500) { const r_ = (q_.totalVideoFrames - window._fq.n) * 1000 / (n_ - window._fq.t) / (v_.playbackRate || 1);
+          window._fr = (r_ > 5 && !v_.paused && v_.readyState >= 3) ? r_ : window._fr; window._fq = {t: n_, n: q_.totalVideoFrames}; }
+        if (!window._fq) window._fq = {t: n_, n: q_.totalVideoFrames};
+        if (window._fr) { const f_ = window._fr; fps_ = ' \u00b7 ' + (Math.abs(f_ - 59.94) < 2 ? '59.94' : Math.abs(f_ - 29.97) < 1.5 ? '29.97' : Math.abs(f_ - 23.98) < 1.2 ? '23.98' : String(Math.round(f_))) + ' pictures/s'; } } catch (e) {}
+      $('resTag').textContent = (playing && v_.videoWidth) ? v_.videoWidth + '\u00d7' + v_.videoHeight + fps_ : ''; if (!playing) window._fr = 0; }
+    // When the app's delay shrinks, video arrives a little faster than it plays and piles up in the player: play 3 % faster
+    // while more than 7 s are waiting, normal speed again under 5 s. (The player's own catch-up mode kept only 3 s
+    // waiting and stalled more often in tests.)
+    try { const nb = v.buffered.length, ahead = nb ? v.buffered.end(nb - 1) - v.currentTime : 0;
+      // The other way round - playing slower whenever little is waiting - would run most of the time and is heard as
+      // slowed-down sound. Instead the app starts each channel at the delay it needed last time, so
+      // little is eaten while it plays. What is left here is a last resort: 3 % slower under 0.7 s waiting, until 1.5 s
+      // are waiting again - and never with the browser's pitch correction, which adds an echo of its own.
+      let r = v.playbackRate;
+      if (ahead > 7) r = 1.03; else if (v.readyState >= 3 && ahead < 0.7) r = 0.97;
+      else if ((r > 1 && ahead < 5) || (r < 1 && ahead > 1.5)) r = 1;
+      if (r !== v.playbackRate) v.playbackRate = r; } catch (e) {}
+    if (v.paused && v.readyState >= 3) v.play().catch(() => { if (!v.muted) { v.muted = true; try { $('btnMute').textContent = 'Sound on'; } catch (e) {} v.play().catch(()=>{}); } });   // (a browser may refuse to start with sound)
+    // sound without a picture also counts as "no picture"
+    const moving = v.currentTime > lastT + 0.2; lastT = v.currentTime;
+    noPic = (stuckFor === 0 && moving && v.videoWidth === 0) ? noPic + 1 : 0;
+    if (noPic >= 5) stuckFor = Math.max(stuckFor, noPic + 3);
+    if (stuckFor === 0 && !v.paused) fresh = 0;
+    // what the player is doing, into the app's log: when it changes, and every 10 s while there is no picture
+    const playingNow = stuckFor === 0 && moving && v.videoWidth > 0, tnow = Date.now();
+    if (tnow - lastState > 3000 && !document.hidden) { lastState = tnow;        // the app wants to know (it falls back to its simple output path if there is none)
+      try { fetch('/api/pagestate', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({playing: playingNow})}).catch(()=>{}); } catch (e) {} }
+    if (playingNow && tnow - (window._lastQ || 0) > 60000) { window._lastQ = tnow; tell('picture (' + vstate() + ', speed ' + v.playbackRate + '; captions ' + (ccOn ? 'on' : 'off') + ' - ' + ccSummary() + ')', true); }   // once a minute: how smooth it is
+    if (playingNow !== wasPlaying || (!playingNow && tnow - lastRep > 10000)) {
+      if (tnow - lastRep > 1500) { lastRep = tnow; wasPlaying = playingNow;
+        tell((playingNow ? 'picture is playing' : 'NO picture') + ' (' + vstate() + '; playlist ' + (lv.hls ? 'there' : 'not there') + ', newest piece ' + (lv.seg_age == null ? 'none' : lv.seg_age + ' s old') + ')', true); }
+    }
+    // No picture for 8 s although the stream is there: start a fresh player (again every 8 s). Three in a row without a picture:
+    // ask the app to restart its video converter as well (at most every 30 s).
+    if (stuckFor >= 8 && stuckFor % 8 === 0 && hlsSid !== null && lv.hls && lv.seg_age != null && lv.seg_age < 4) {      // (video is arriving, yet no picture)
+      fresh++; tell('no picture for ' + stuckFor + ' s (' + vstate() + '), starting a fresh player (' + fresh + ')'); stopHls(); retryAt = Date.now() + 500;
+      if (fresh % 3 === 0 && window.Hls && Hls.isSupported() && v.canPlayType('application/vnd.apple.mpegurl')) {      // three players in a row showed nothing: try the other kind
+        nativeMode = !nativeMode; tell('switching to ' + (nativeMode ? "the browser's own player" : 'the player library'), true); }
+      if (fresh >= 3 && Date.now() - lastKick > 30000) { lastKick = Date.now(); fresh = 0; fetch('/api/live/refresh', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}).catch(()=>{}); }
+    }
+    const losing = lv.ok_recent != null && lv.ok_recent < 97;
+    if (stuckFor >= 4) msg = 'Waiting for the picture' + (lv.sync_db ? ' - signal ' + lv.sync_db + ' dB' + (losing ? ', too weak or disturbed right now' : '') : '') +
+      (lv.ok_recent != null ? ', ' + lv.ok_recent + '% of packets OK in the last 10 s' : lv.ok_pct != null ? ', ' + lv.ok_pct + '% of packets OK so far' : '');
+  } else stuckFor = 0;
+  if (lv.running && playing !== 'live' && Date.now() - lastState > 3000 && !document.hidden) { lastState = Date.now();
+    try { fetch('/api/pagestate', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({playing: false})}).catch(()=>{}); } catch (e) {} }
+  if (lv.running && playing !== 'live') {                    // live is on but no player yet: say so in the log too (every 10 s)
+    const tnow = Date.now(); if (tnow - lastRep > 10000) { lastRep = tnow; wasPlaying = false;
+      tell('waiting for the app to make the picture (playlist ' + (lv.hls ? 'there' : 'not there') + ', newest piece ' + (lv.seg_age == null ? 'none' : lv.seg_age + ' s old') + ', ' + (lv.fields || 0) + ' fields decoded)', true); }
+  }
+  if (noPic >= 5 && !msg) msg = 'Sound only, no picture yet';
+  $('note').textContent = msg; $('note').style.display = msg ? '' : 'none';
+  // recording
+  $('btnRec').innerHTML = st.recording ? '&#9632; Stop recording' : '&#9679; Record';
+  $('recInfo').textContent = st.recording ? `recording RF ${st.recording.rf}: ${fmtS(Date.now()/1000 - st.recording.t0)}` : '';
+  $('recs').innerHTML = (st.recordings || []).map(r => {
+    const j = r.job; const busy = j && !j.done;
+    return `<tr><td>${r.name}<div class="muted small">RF ${r.rf ?? '?'} &middot; ${fmtS(r.seconds)} &middot; ${r.mb} MB${j ? ' &middot; ' + j.step + (busy && j.eta_s != null ? ' (about ' + fmtS(j.eta_s) + ' left)' : '') : ''}</div></td>
+      <td style="text-align:right; white-space:nowrap">${r.videos.map(x => `<button title="${x.label}" onclick="playRec('${x.url}', ${x.cc ? "'" + x.cc + "'" : 'null'})">${x.label.split('_').slice(1).join(' ') || 'Play'}</button>`).join(' ')}
+      ${r.ts ? `<a class="small" href="${r.ts}" title="every channel; plays in VLC">.ts</a>` : ''}
+      <button ${busy ? 'disabled' : ''} onclick="decodeRec('${r.name}')">${busy ? j.progress + '%' : 'Decode'}</button>
+      <button onclick="delRec('${r.name}')">Delete</button></td></tr>`; }).join('') || '<tr><td class="muted">No recordings yet.</td></tr>';
+  // advanced
+  const se = st.settings;
+  for (const [id, k] of [['s_tl','track_live'],['s_tr','track_rec'],['s_b','batch'],['s_dec','decoder'],['s_pic','picture'],['s_lvl','level_ceiling'],['s_fir','fir_scale']])
+    if (document.activeElement !== $(id) && !$(id).dataset.touched) $(id).value = se[k];
+  $('log').textContent = (st.log || []).join('\n');
+}
+['s_tl','s_tr','s_b','s_dec','s_pic','s_lvl','s_fir'].forEach(id => $(id).addEventListener('change', () => $(id).dataset.touched = 1));
+function playRec(u, cc) { post('/api/live/stop'); playUrl(u, cc); $('vid').loop = false; }
+async function refresh() { try { S = await (await fetch('/api/state')).json(); render(); } catch (e) {} }
+refresh(); setInterval(refresh, 1000);
+fetch('/api/state').then(r => r.json()).then(s => { if (!s.settings.hardware) post('/api/hwcheck'); });
+</script>
+</body>
+</html>

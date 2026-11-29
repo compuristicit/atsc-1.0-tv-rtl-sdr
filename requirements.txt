@@ -1,0 +1,8 @@
+# The versions version 1.0 was developed and tested with (Python 3.12, Windows 64-bit).
+numpy==2.5.5
+numba==0.68.1
+cupy-cuda13x[ctk]==14.0.1
+imageio-ffmpeg==0.8.1
+pyrtlsdr==0.5.1
+pyrtlsdrlib==0.0.7
+reedsolo==1.7.0
