@@ -1,0 +1,24 @@
+# Made on the user's computer - never commit
+Start ATSC 1.0 TV RTL-SDR.bat
+runtime/
+data/
+tools/
+__pycache__/
+*.pyc
+
+# Captures, recordings and videos
+*.cu8
+*.ts
+*.mp4
+*.vtt
+
+# Results the test tools write
+*_results.txt
+profile_results/
+profile_results.zip
+
+# Other builds of the decoder library (only fold3.dll is kept in the repository)
+app/libfold3.so
+app/libfold3.dylib
+app/fold3.lib
+app/fold3.pdb
